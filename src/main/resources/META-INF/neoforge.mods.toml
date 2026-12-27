@@ -4,7 +4,7 @@ license = "All rights reserved"
 
 [[mods]]
 modId = "chunkrest"
-version = "1.0"
+version = "1.1"
 displayName = "Chunk Rest"
 authors = "gabinx"
 description = "A chunk loader rests when its owner has been away and nobody has come by for some hours (8 by default). It wakes up when one of them is back."
