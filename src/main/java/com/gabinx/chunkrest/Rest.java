@@ -74,6 +74,7 @@ public final class Rest {
         data.setDirty();
         if (add) {
             l.lastChunk = chunk;
+            if (l.player == null) named(l, level, Owners.of(level, source));
             // A train that comes back to a station days later must not wake it for a few seconds each time.
             if (!l.resting && expired(l, System.currentTimeMillis()) && ticks > START_TICKS) l.resting = true;
             if (l.resting) return l.held(ticking).add(chunk);
@@ -255,16 +256,20 @@ public final class Rest {
         else if (l.player != null && data.players.containsKey(l.player)) l.lastSeen = data.players.get(l.player);
         else if (sibling != null) l.lastSeen = sibling.lastSeen;
         else l.lastSeen = data.players.values().stream().max(Long::compare).orElse(now);
-        if (l.player != null) {
-            var profiles = level.getServer().getProfileCache();
-            ServerPlayer online = level.getServer().getPlayerList().getPlayer(l.player);
-            l.playerName = online != null ? online.getGameProfile().getName()
-                    : profiles == null ? "?" : profiles.get(l.player).map(p -> p.getName()).orElse("?");
-        }
+        named(l, level, l.player);
         data.loaders.put(key, l);
         data.setDirty();
         Mod.LOG.info("{} is watched, owner: {}", name(l), l.playerName);
         return l;
+    }
+
+    private static void named(Loader l, ServerLevel level, @Nullable UUID player) {
+        if (player == null) return;
+        l.player = player;
+        var profiles = level.getServer().getProfileCache();
+        ServerPlayer online = level.getServer().getPlayerList().getPlayer(player);
+        l.playerName = online != null ? online.getGameProfile().getName()
+                : profiles == null ? "?" : profiles.get(player).map(p -> p.getName()).orElse("?");
     }
 
     private static boolean visited(Loader l, @Nullable Real r, Map<UUID, ServerPlayer> active) {

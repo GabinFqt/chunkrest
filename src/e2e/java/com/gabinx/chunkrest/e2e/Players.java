@@ -32,6 +32,36 @@ public final class Players {
         }));
     }
 
+    private static final java.util.Map<BlockPos, Object> STATIONS = new java.util.HashMap<>();
+
+    private static String train(net.minecraft.server.MinecraftServer server, net.minecraft.server.level.ServerLevel level, BlockPos pos, String what, java.util.UUID owner) throws ReflectiveOperationException {
+        if (what.equals("assemble")) {
+            Object be = level.getBlockEntity(pos);
+            Object station = be.getClass().getMethod("getStation").invoke(be);
+            if (station == null) return "no station on the track yet";
+            STATIONS.put(pos, station);
+            be.getClass().getMethod("enterAssemblyMode", ServerPlayer.class).invoke(be, (Object) null);
+            be.getClass().getMethod("assemble", java.util.UUID.class).invoke(be, owner);
+            var error = be.getClass().getDeclaredField("lastException");
+            error.setAccessible(true);
+            Object problem = error.get(be);
+            be.getClass().getMethod("exitAssemblyMode").invoke(be);
+            if (problem != null) return "not assembled: " + ((Component) problem.getClass().getField("component").get(problem)).getString();
+        }
+        Object station = STATIONS.get(pos);
+        Object railways = Class.forName("com.simibubi.create.Create").getField("RAILWAYS").get(null);
+        for (Object train : ((java.util.Map<?, ?>) railways.getClass().getField("trains").get(railways)).values()) {
+            if (!owner.equals(train.getClass().getField("owner").get(train))) continue;
+            if (what.equals("leave")) train.getClass().getMethod("leaveStation").invoke(train);
+            if (what.equals("arrive")) {
+                train.getClass().getMethod("setCurrentStation", station.getClass()).invoke(train, station);
+                station.getClass().getMethod("reserveFor", train.getClass()).invoke(station, train);
+            }
+        }
+        Object present = station.getClass().getMethod("getPresentTrain").invoke(station);
+        return present == null ? "station empty" : "one at the station";
+    }
+
     private static void commands(RegisterCommandsEvent event) {
         event.getDispatcher().register(Commands.literal("bot").requires(s -> s.hasPermission(2))
                 .then(Commands.literal("join").then(Commands.argument("name", StringArgumentType.word()).executes(c -> {
@@ -60,6 +90,20 @@ public final class Players {
                             c.getSource().getLevel().getChunkSource().move(p);
                             return 1;
                         }))))
+                // A train of Create: assembled at a station, then sent away or brought back without waiting for the trip.
+                .then(Commands.literal("train").then(Commands.argument("pos", net.minecraft.commands.arguments.coordinates.BlockPosArgument.blockPos())
+                        .then(Commands.argument("what", StringArgumentType.word()).then(Commands.argument("name", StringArgumentType.word()).executes(c -> {
+                            String said;
+                            try {
+                                said = train(c.getSource().getServer(), c.getSource().getLevel(), net.minecraft.commands.arguments.coordinates.BlockPosArgument.getBlockPos(c, "pos").immutable(),
+                                        StringArgumentType.getString(c, "what"), UUIDUtil.createOfflinePlayerUUID(StringArgumentType.getString(c, "name")));
+                            } catch (ReflectiveOperationException e) {
+                                said = "failed: " + e + " " + e.getCause();
+                            }
+                            String text = said;
+                            c.getSource().sendSuccess(() -> Component.literal("train: " + text), false);
+                            return 1;
+                        })))))
                 // Turns the head: the only sign of life of a bot.
                 .then(Commands.literal("look").then(Commands.argument("name", StringArgumentType.word()).executes(c -> {
                     ServerPlayer p = c.getSource().getServer().getPlayerList().getPlayerByName(StringArgumentType.getString(c, "name"));
