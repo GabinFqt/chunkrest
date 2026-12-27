@@ -1,0 +1,8 @@
+modLoader = "javafml"
+loaderVersion = "[4,)"
+license = "All rights reserved"
+
+[[mods]]
+modId = "chunkrest_e2e"
+version = "1.0"
+displayName = "Chunk Rest tests"

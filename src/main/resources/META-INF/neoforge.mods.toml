@@ -1,0 +1,20 @@
+modLoader = "javafml"
+loaderVersion = "[4,)"
+license = "All rights reserved"
+
+[[mods]]
+modId = "chunkrest"
+version = "1.0"
+displayName = "Chunk Rest"
+authors = "gabinx"
+description = "A chunk loader rests when its owner has been away and nobody has come by for some hours (8 by default). It wakes up when one of them is back."
+
+[[mixins]]
+config = "chunkrest.mixins.json"
+
+[[dependencies.chunkrest]]
+modId = "neoforge"
+type = "required"
+versionRange = "[21.1.200,)"
+ordering = "NONE"
+side = "BOTH"

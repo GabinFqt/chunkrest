@@ -1,0 +1,81 @@
+package com.gabinx.chunkrest.e2e;
+
+import com.mojang.authlib.GameProfile;
+import com.mojang.brigadier.arguments.StringArgumentType;
+import io.netty.channel.embedded.EmbeddedChannel;
+import net.minecraft.commands.Commands;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.UUIDUtil;
+import net.minecraft.network.Connection;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.CommonListenerCookie;
+import net.neoforged.fml.common.Mod;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.RegisterCommandsEvent;
+import net.neoforged.neoforge.network.registration.NetworkRegistry;
+
+/** Players without a client, in the list of the server like real ones. */
+@Mod("chunkrest_e2e")
+public final class Players {
+    private static final java.util.Map<BlockPos, net.minecraft.server.level.ServerLevel> CHARGED = new java.util.HashMap<>();
+
+    public Players() {
+        NeoForge.EVENT_BUS.addListener(Players::commands);
+        NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.tick.ServerTickEvent.Pre e) -> CHARGED.forEach((pos, level) -> {
+            if (!level.shouldTickBlocksAt(net.minecraft.world.level.ChunkPos.asLong(pos))) return;
+            for (net.minecraft.core.Direction side : net.minecraft.core.Direction.values()) {
+                var energy = level.getCapability(net.neoforged.neoforge.capabilities.Capabilities.EnergyStorage.BLOCK, pos, side);
+                if (energy != null) energy.receiveEnergy(1_000_000, false);
+            }
+        }));
+    }
+
+    private static void commands(RegisterCommandsEvent event) {
+        event.getDispatcher().register(Commands.literal("bot").requires(s -> s.hasPermission(2))
+                .then(Commands.literal("join").then(Commands.argument("name", StringArgumentType.word()).executes(c -> {
+                    var server = c.getSource().getServer();
+                    String name = StringArgumentType.getString(c, "name");
+                    var cookie = CommonListenerCookie.createInitial(new GameProfile(UUIDUtil.createOfflinePlayerUUID(name), name), false);
+                    ServerPlayer p = new ServerPlayer(server, server.overworld(), cookie.gameProfile(), cookie.clientInformation());
+                    Connection connection = new Connection(PacketFlow.SERVERBOUND);
+                    new EmbeddedChannel(connection);
+                    NetworkRegistry.configureMockConnection(connection);
+                    server.getPlayerList().placeNewPlayer(connection, p, cookie);
+                    c.getSource().sendSuccess(() -> Component.literal(name + " is here"), false);
+                    return 1;
+                })))
+                .then(Commands.literal("leave").then(Commands.argument("name", StringArgumentType.word()).executes(c -> {
+                    var list = c.getSource().getServer().getPlayerList();
+                    list.remove(list.getPlayerByName(StringArgumentType.getString(c, "name")));
+                    return 1;
+                })))
+                // The chunks follow a player when the client answers a teleport. A bot has no client.
+                .then(Commands.literal("tp").then(Commands.argument("name", StringArgumentType.word())
+                        .then(Commands.argument("pos", net.minecraft.commands.arguments.coordinates.BlockPosArgument.blockPos()).executes(c -> {
+                            ServerPlayer p = c.getSource().getServer().getPlayerList().getPlayerByName(StringArgumentType.getString(c, "name"));
+                            BlockPos to = net.minecraft.commands.arguments.coordinates.BlockPosArgument.getBlockPos(c, "pos");
+                            p.teleportTo(c.getSource().getLevel(), to.getX() + 0.5, to.getY(), to.getZ() + 0.5, p.getYRot() + 10, 0);
+                            c.getSource().getLevel().getChunkSource().move(p);
+                            return 1;
+                        }))))
+                // Turns the head: the only sign of life of a bot.
+                .then(Commands.literal("look").then(Commands.argument("name", StringArgumentType.word()).executes(c -> {
+                    ServerPlayer p = c.getSource().getServer().getPlayerList().getPlayerByName(StringArgumentType.getString(c, "name"));
+                    p.setYRot(p.getYRot() + 10);
+                    return 1;
+                })))
+                // Fills a machine with energy each tick, as long as its chunk is awake.
+                .then(Commands.literal("charge").then(Commands.argument("pos", net.minecraft.commands.arguments.coordinates.BlockPosArgument.blockPos()).executes(c -> {
+                    CHARGED.put(net.minecraft.commands.arguments.coordinates.BlockPosArgument.getBlockPos(c, "pos").immutable(), c.getSource().getLevel());
+                    return 1;
+                })))
+                .then(Commands.literal("ticks").then(Commands.argument("pos", net.minecraft.commands.arguments.coordinates.BlockPosArgument.blockPos()).executes(c -> {
+                    BlockPos pos = net.minecraft.commands.arguments.coordinates.BlockPosArgument.getBlockPos(c, "pos");
+                    boolean on = c.getSource().getLevel().shouldTickBlocksAt(net.minecraft.world.level.ChunkPos.asLong(pos));
+                    c.getSource().sendSuccess(() -> Component.literal(on ? "awake" : "asleep"), false);
+                    return on ? 1 : 0;
+                }))));
+    }
+}
