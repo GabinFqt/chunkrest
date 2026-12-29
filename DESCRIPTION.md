@@ -115,4 +115,11 @@ You can use it in any modpack. Open source, MIT.
 | Optional dependencies | FTB Chunks, FTB Teams, Open Parties and Claims, Custom Machinery | Same |
 | Icon | `art/logo-512.png` | Same |
 
-Before the pages go online: the GitHub repository must be public, or its links lead nowhere.
+## First release
+
+1. Create both pages with the texts above, without a file.
+2. Write their ids in `gradle.properties` (`modrinth_project_id`, `curseforge_project_id`).
+3. Add the secrets `MODRINTH_TOKEN` and `CURSEFORGE_TOKEN` to the GitHub repository.
+4. Push the tag `v1.2`: `release.yml` builds the jar and sends it to both sites and to GitHub.
+
+Later versions: change `mod_version`, write the new part at the top of `CHANGELOG.md` with a line `---` under it, push the tag.

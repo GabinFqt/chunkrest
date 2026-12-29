@@ -5,7 +5,7 @@ issueTrackerURL = "https://github.com/GabinFqt/chunkrest/issues"
 
 [[mods]]
 modId = "chunkrest"
-version = "1.2"
+version = "${version}"
 displayName = "Chunk Rest"
 authors = "gabinx"
 logoFile = "chunkrest.png"
