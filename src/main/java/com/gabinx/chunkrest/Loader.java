@@ -20,6 +20,8 @@ final class Loader {
     long lastSeen;
     boolean resting;
     long lastChunk;
+    /** An operator said that it never rests. */
+    boolean kept;
     /** Chunks it should have and that we keep back: all of them while it rests, the ones still to load just after. */
     final LongOpenHashSet held = new LongOpenHashSet();
     final LongOpenHashSet heldTicking = new LongOpenHashSet();
@@ -27,7 +29,7 @@ final class Loader {
     /** Its own block or entity unloaded during the rest, and it has not asked for anything since. */
     boolean silent;
     boolean wasEntity;
-    /** Server tick at which a loader that stays silent after its wake-up loses its chunks. 0: no check. */
+    /** Server tick at which a loader that stays silent after its wake-up has to prove that it still wants its chunks. 0: no check. */
     long proofBy;
 
     Loader(Key key) { this.key = key; }
@@ -49,6 +51,7 @@ final class Loader {
         t.putLong("seen", lastSeen);
         t.putLong("chunk", lastChunk);
         t.putBoolean("resting", resting);
+        t.putBoolean("kept", kept);
         t.putBoolean("silent", silent);
         t.putBoolean("entity", wasEntity);
         t.putLongArray("held", held.toLongArray());
@@ -65,6 +68,7 @@ final class Loader {
         l.lastSeen = t.getLong("seen");
         l.lastChunk = t.getLong("chunk");
         l.resting = t.getBoolean("resting");
+        l.kept = t.getBoolean("kept");
         l.silent = t.getBoolean("silent");
         l.wasEntity = t.getBoolean("entity");
         for (long c : t.getLongArray("held")) l.held.add(c);

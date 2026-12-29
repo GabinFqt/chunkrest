@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "com.gabinx.chunkrest"
-version = "1.1"
+version = "1.2"
 base { archivesName.set("chunkrest") }
 java { toolchain.languageVersion.set(JavaLanguageVersion.of(21)) }
 

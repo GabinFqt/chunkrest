@@ -11,7 +11,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-/** Every chunk loader of every mod asks for its chunks here. */
+/** Every mod that loads chunks with the tickets of NeoForge asks for them here. */
 @SuppressWarnings("rawtypes")
 @Mixin(value = ForcedChunkManager.class, remap = false)
 public abstract class ForcedChunkManagerMixin {

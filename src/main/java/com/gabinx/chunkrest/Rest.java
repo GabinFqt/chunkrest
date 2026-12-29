@@ -1,5 +1,7 @@
 package com.gabinx.chunkrest;
 
+import com.gabinx.chunkrest.mixin.ControllersAccessor;
+import com.gabinx.chunkrest.mixin.TicketHelperInvoker;
 import com.gabinx.chunkrest.mixin.TicketOwnerAccessor;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
@@ -7,9 +9,11 @@ import it.unimi.dsi.fastutil.longs.LongSet;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import net.minecraft.Util;
 import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
@@ -20,6 +24,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.ForcedChunksSavedData;
 import net.minecraft.world.level.Level;
 import net.neoforged.neoforge.common.world.chunk.TicketController;
+import net.neoforged.neoforge.common.world.chunk.TicketSet;
 import org.jetbrains.annotations.Nullable;
 
 /**
@@ -60,11 +65,11 @@ public final class Rest {
     @Nullable
     public static Boolean onForce(ServerLevel level, ResourceLocation mod, Comparable<?> source, int x, int z, boolean add, boolean ticking) {
         MinecraftServer server = level.getServer();
-        // Ars Nouveau only forces chunks for a camera in use or to copy a small dimension.
-        if (own || stopping || mod.getNamespace().equals("ars_nouveau") || !server.isSameThread() || server.overworld() == null) return null;
+        if (own || stopping || !server.isSameThread() || server.overworld() == null) return null;
         RestData data = RestData.get(server);
         Loader.Key key = new Loader.Key(level.dimension(), mod, source instanceof BlockPos p ? p.immutable() : source);
         Loader l = data.loaders.get(key);
+        if ((l == null || !l.holds()) && Config.ignored(key)) return null;
         long chunk = ChunkPos.asLong(x, z);
         if (l == null) {
             if (!add) return null;
@@ -76,7 +81,7 @@ public final class Rest {
             l.lastChunk = chunk;
             if (l.player == null) named(l, level, Owners.of(level, source));
             // A train that comes back to a station days later must not wake it for a few seconds each time.
-            if (!l.resting && expired(l, System.currentTimeMillis()) && ticks > START_TICKS) l.resting = true;
+            if (!l.resting && !l.kept && expired(l, System.currentTimeMillis()) && ticks > START_TICKS) l.resting = true;
             if (l.resting) return l.held(ticking).add(chunk);
             l.held(ticking).remove(chunk);
             return null;
@@ -146,15 +151,17 @@ public final class Rest {
             if (level != null) create(data, level, key, c.x, c.z).lastChunk = c.toLong();
         }
         Map<ServerPlayer, Integer> back = new HashMap<>();
+        Map<Loader, Real> doubtful = new LinkedHashMap<>();
         for (Loader l : data.loaders.values()) {
             Real r = real.get(l.key);
-            ServerPlayer owner = l.player == null ? null : active.get(l.player);
-            if (owner != null || visited(l, r, active)) {
+            ServerPlayer owner = owner(l, active);
+            boolean free = Config.ignored(l.key) || l.kept && (r != null || l.holds());
+            if (free || owner != null || visited(l, r, active)) {
                 l.lastSeen = now;
                 if (l.resting) {
                     l.resting = false;
-                    if (owner != null && l.holds()) back.merge(owner, 1, Integer::sum);
-                    Mod.LOG.info("{} works again: {} is back", name(l), owner != null ? l.playerName : "somebody");
+                    if (owner != null && l.holds() && !Config.shared(l.key)) back.merge(owner, 1, Integer::sum);
+                    Mod.LOG.info("{} works again: {}", name(l), free ? "it never rests" : (owner != null ? owner.getGameProfile().getName() : "somebody") + " is back");
                 }
             } else if (!l.resting && ticks > START_TICKS && expired(l, now) && (r != null || l.holds())) {
                 rest(server, l, r);
@@ -163,21 +170,21 @@ public final class Rest {
                 ServerLevel level = server.getLevel(l.key.dimension());
                 if (level != null && level.getEntity(id) == null) l.silent = true;
             }
-            // Its chunks are back, but the loader is gone or no longer runs: nobody would ever give them back.
+            // Its chunks are back, but it has asked for nothing: it is gone, it no longer runs, or it only asks when it is placed.
             if (!l.resting && l.silent && !l.holds()) {
                 if (l.proofBy == 0) l.proofBy = ticks + PROOF_TICKS;
                 else if (ticks >= l.proofBy) {
-                    Mod.LOG.info("{} did not start again: its chunks are given back", name(l));
-                    if (r != null) release(server, l, r);
+                    if (r != null) doubtful.put(l, r);
                     l.silent = false;
                     l.proofBy = 0;
                 }
             }
         }
+        doubtful.forEach((l, r) -> prove(server, l, r)); // after the loop: the mods that answer may ask for chunks
         back.forEach((p, n) -> p.sendSystemMessage(Component.literal(n == 1
                 ? "One of your chunk loaders was resting. It works again."
                 : n + " of your chunk loaders were resting. They work again.")));
-        data.loaders.values().removeIf(l -> !l.holds() && !real.containsKey(l.key) && now - l.lastSeen > FORGET_MILLIS);
+        data.loaders.values().removeIf(l -> !l.holds() && (Config.ignored(l.key) || !real.containsKey(l.key) && now - l.lastSeen > FORGET_MILLIS));
         data.setDirty();
     }
 
@@ -198,6 +205,41 @@ public final class Rest {
             else if (l.key.source() instanceof BlockPos pos && !level.hasChunkAt(pos)) l.silent = true;
         }
         Mod.LOG.info("{} rests: nobody came for {} h, {} chunks", name(l), Config.HOURS.get(), l.heldCount());
+    }
+
+    /** Asks the mod of a silent loader what NeoForge asks it when a world starts: which of these chunks does it still want? */
+    private static void prove(MinecraftServer server, Loader l, Real r) {
+        Real wanted = stillWanted(server.getLevel(l.key.dimension()), l, r);
+        r.plain.removeAll(wanted.plain);
+        r.ticking.removeAll(wanted.ticking);
+        if (r.count() == 0) return;
+        Mod.LOG.info("{} did not start again: {} chunks are given back", name(l), r.count());
+        release(server, l, r);
+    }
+
+    private static Real stillWanted(@Nullable ServerLevel level, Loader l, Real r) {
+        Real none = new Real();
+        if (level == null) return none;
+        if (l.key.source() instanceof BlockPos pos ? level.getBlockState(pos).isAir() : level.getEntity((UUID) l.key.source()) == null) return none;
+        TicketController controller = ControllersAccessor.chunkrest$controllers().get(l.key.mod());
+        if (controller == null) return none;
+        if (controller.callback() == null) return r;
+        ForcedChunksSavedData saved = level.getDataStorage().get(ForcedChunksSavedData.factory(), "chunks");
+        if (saved == null) return none;
+        // The mod answers by taking tickets out of a copy. The real ones are given back afterwards, by the usual way.
+        ForcedChunksSavedData copy = ForcedChunksSavedData.load(saved.save(new CompoundTag(), level.registryAccess()), level.registryAccess());
+        TicketSet tickets = new TicketSet(new LongOpenHashSet(r.plain), new LongOpenHashSet(r.ticking));
+        try {
+            controller.callback().validateTickets(level, l.key.source() instanceof BlockPos pos
+                    ? TicketHelperInvoker.chunkrest$create(copy, l.key.mod(), Map.of(pos, tickets), Map.of())
+                    : TicketHelperInvoker.chunkrest$create(copy, l.key.mod(), Map.of(), Map.of((UUID) l.key.source(), tickets)));
+        } catch (RuntimeException e) {
+            Mod.LOG.warn("{}: its mod could not say if it still runs, it keeps its chunks", name(l), e);
+            return r;
+        }
+        Map<Loader.Key, Real> left = new HashMap<>();
+        read(left, level, copy);
+        return left.getOrDefault(l.key, none);
     }
 
     private static void release(MinecraftServer server, Loader l, Real r) {
@@ -253,9 +295,12 @@ public final class Rest {
         if (l.player == null && nearest != null) l.player = nearest.getUUID();
         // Nobody is there: a train that turns a loader on far away does not win new hours.
         if (nearest != null) l.lastSeen = now;
-        else if (l.player != null && data.players.containsKey(l.player)) l.lastSeen = data.players.get(l.player);
-        else if (sibling != null) l.lastSeen = sibling.lastSeen;
-        else l.lastSeen = data.players.values().stream().max(Long::compare).orElse(now);
+        else {
+            Long owners = owners(l).stream().map(data.players::get).filter(java.util.Objects::nonNull).max(Long::compare).orElse(null);
+            if (owners != null) l.lastSeen = owners;
+            else if (sibling != null) l.lastSeen = sibling.lastSeen;
+            else l.lastSeen = data.players.values().stream().max(Long::compare).orElse(now);
+        }
         named(l, level, l.player);
         data.loaders.put(key, l);
         data.setDirty();
@@ -270,6 +315,26 @@ public final class Rest {
         ServerPlayer online = level.getServer().getPlayerList().getPlayer(player);
         l.playerName = online != null ? online.getGameProfile().getName()
                 : profiles == null ? "?" : profiles.get(player).map(p -> p.getName()).orElse("?");
+    }
+
+    /** Everybody who counts as the owner. The chunks of the map of FTB Chunks are asked under the id of the team. */
+    static Set<UUID> owners(Loader l) {
+        if (l.key.source() instanceof UUID id) {
+            Set<UUID> team = Teams.byId(id);
+            if (!team.isEmpty()) return team;
+        }
+        if (l.player == null) return Set.of();
+        Set<UUID> team = Config.TEAMMATES.get() ? Teams.ofPlayer(l.player) : Set.of();
+        return team.isEmpty() ? Set.of(l.player) : team;
+    }
+
+    /** One of the owners who plays now. */
+    @Nullable
+    private static ServerPlayer owner(Loader l, Map<UUID, ServerPlayer> active) {
+        if (active.isEmpty()) return null;
+        if (Config.shared(l.key)) return active.values().iterator().next();
+        for (UUID id : owners(l)) if (active.containsKey(id)) return active.get(id);
+        return null;
     }
 
     private static boolean visited(Loader l, @Nullable Real r, Map<UUID, ServerPlayer> active) {
@@ -307,19 +372,23 @@ public final class Rest {
         Map<Loader.Key, Real> all = new LinkedHashMap<>();
         for (ServerLevel level : server.getAllLevels()) {
             ForcedChunksSavedData saved = level.getDataStorage().get(ForcedChunksSavedData.factory(), "chunks");
-            if (saved == null) continue;
-            read(all, level, saved.getBlockForcedChunks().getChunks(), false);
-            read(all, level, saved.getBlockForcedChunks().getTickingChunks(), true);
-            read(all, level, saved.getEntityForcedChunks().getChunks(), false);
-            read(all, level, saved.getEntityForcedChunks().getTickingChunks(), true);
+            if (saved != null) read(all, level, saved);
         }
+        all.keySet().removeIf(Config::ignored);
         return all;
+    }
+
+    private static void read(Map<Loader.Key, Real> all, ServerLevel level, ForcedChunksSavedData saved) {
+        read(all, level, saved.getBlockForcedChunks().getChunks(), false);
+        read(all, level, saved.getBlockForcedChunks().getTickingChunks(), true);
+        read(all, level, saved.getEntityForcedChunks().getChunks(), false);
+        read(all, level, saved.getEntityForcedChunks().getTickingChunks(), true);
     }
 
     private static void read(Map<Loader.Key, Real> all, ServerLevel level, Map<?, LongSet> tickets, boolean ticking) {
         tickets.forEach((owner, chunks) -> {
             TicketOwnerAccessor o = (TicketOwnerAccessor) owner;
-            if (chunks.isEmpty() || o.chunkrest$id().getNamespace().equals("ars_nouveau")) return;
+            if (chunks.isEmpty()) return;
             Real r = all.computeIfAbsent(new Loader.Key(level.dimension(), o.chunkrest$id(), o.chunkrest$owner()), k -> new Real());
             (ticking ? r.ticking : r.plain).addAll(chunks);
         });

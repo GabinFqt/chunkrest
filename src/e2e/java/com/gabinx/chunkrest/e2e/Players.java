@@ -21,7 +21,14 @@ import net.neoforged.neoforge.network.registration.NetworkRegistry;
 public final class Players {
     private static final java.util.Map<BlockPos, net.minecraft.server.level.ServerLevel> CHARGED = new java.util.HashMap<>();
 
-    public Players() {
+    /** Like the World Spike of Railcraft: asks when it is placed, never again, and keeps its chunks as long as its block is there. */
+    private static final net.neoforged.neoforge.common.world.chunk.TicketController ONCE = new net.neoforged.neoforge.common.world.chunk.TicketController(
+            net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("chunkrest_e2e", "once"), (level, tickets) -> tickets.getBlockTickets().keySet().forEach(pos -> {
+                if (!level.getBlockState(pos).is(net.minecraft.world.level.block.Blocks.CHEST)) tickets.removeAllTickets(pos);
+            }));
+
+    public Players(net.neoforged.bus.api.IEventBus bus) {
+        bus.addListener((net.neoforged.neoforge.common.world.chunk.RegisterTicketControllersEvent e) -> e.register(ONCE));
         NeoForge.EVENT_BUS.addListener(Players::commands);
         NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.tick.ServerTickEvent.Pre e) -> CHARGED.forEach((pos, level) -> {
             if (!level.shouldTickBlocksAt(net.minecraft.world.level.ChunkPos.asLong(pos))) return;
@@ -113,6 +120,20 @@ public final class Players {
                 // Fills a machine with energy each tick, as long as its chunk is awake.
                 .then(Commands.literal("charge").then(Commands.argument("pos", net.minecraft.commands.arguments.coordinates.BlockPosArgument.blockPos()).executes(c -> {
                     CHARGED.put(net.minecraft.commands.arguments.coordinates.BlockPosArgument.getBlockPos(c, "pos").immutable(), c.getSource().getLevel());
+                    return 1;
+                })))
+                // A command typed by a bot: some mods look at who types before they accept it, and "execute as" is not enough.
+                .then(Commands.literal("type").then(Commands.argument("name", StringArgumentType.word()).then(Commands.argument("command", StringArgumentType.greedyString()).executes(c -> {
+                    var server = c.getSource().getServer();
+                    ServerPlayer p = server.getPlayerList().getPlayerByName(StringArgumentType.getString(c, "name"));
+                    server.getCommands().performPrefixedCommand(p.createCommandSourceStack().withSource(server), StringArgumentType.getString(c, "command"));
+                    return 1;
+                }))))
+                .then(Commands.literal("uncharge").executes(c -> { CHARGED.clear(); return 1; }))
+                // A loader that asks once for the chunk of its block.
+                .then(Commands.literal("once").then(Commands.argument("pos", net.minecraft.commands.arguments.coordinates.BlockPosArgument.blockPos()).executes(c -> {
+                    BlockPos pos = net.minecraft.commands.arguments.coordinates.BlockPosArgument.getBlockPos(c, "pos").immutable();
+                    ONCE.forceChunk(c.getSource().getLevel(), pos, pos.getX() >> 4, pos.getZ() >> 4, true, true);
                     return 1;
                 })))
                 .then(Commands.literal("ticks").then(Commands.argument("pos", net.minecraft.commands.arguments.coordinates.BlockPosArgument.blockPos()).executes(c -> {
