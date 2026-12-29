@@ -52,7 +52,7 @@ public final class Rest {
     private static final Map<Object, UUID> PLACED = new LinkedHashMap<>() {
         @Override protected boolean removeEldestEntry(Map.Entry<Object, UUID> eldest) { return size() > 4096; }
     };
-    private static boolean own;       // the call comes from this class
+    private static boolean own;       // the next call comes from this class. What the loaded chunk asks for in turn does not
     private static boolean unloading; // a chunk is dropping its blocks
     private static boolean stopping;
     private static int ticks;
@@ -61,11 +61,14 @@ public final class Rest {
 
     // ---- Called by the mixins
 
+    static boolean listens(MinecraftServer server) { return !stopping && server.isSameThread() && server.overworld() != null; }
+
     /** null: let NeoForge do it. Otherwise the answer for the mod that asked. */
     @Nullable
     public static Boolean onForce(ServerLevel level, ResourceLocation mod, Comparable<?> source, int x, int z, boolean add, boolean ticking) {
         MinecraftServer server = level.getServer();
-        if (own || stopping || !server.isSameThread() || server.overworld() == null) return null;
+        if (own) { own = false; return null; }
+        if (!listens(server)) return null;
         RestData data = RestData.get(server);
         Loader.Key key = new Loader.Key(level.dimension(), mod, source instanceof BlockPos p ? p.immutable() : source);
         Loader l = data.loaders.get(key);
@@ -104,7 +107,7 @@ public final class Rest {
 
     // ---- Called by the events
 
-    static void started() { stopping = false; unloading = false; ticks = 0; LOOKS.clear(); PLACED.clear(); }
+    static void started() { stopping = false; unloading = false; ticks = 0; own = false; LOOKS.clear(); PLACED.clear(); Doors.clear(); }
 
     static void stopping() { stopping = true; }
 
@@ -154,7 +157,7 @@ public final class Rest {
         Map<Loader, Real> doubtful = new LinkedHashMap<>();
         for (Loader l : data.loaders.values()) {
             Real r = real.get(l.key);
-            ServerPlayer owner = owner(l, active);
+            ServerPlayer owner = owner(server, l, active);
             boolean free = Config.ignored(l.key) || l.kept && (r != null || l.holds());
             if (free || owner != null || visited(l, r, active)) {
                 l.lastSeen = now;
@@ -165,6 +168,8 @@ public final class Rest {
                 }
             } else if (!l.resting && ticks > START_TICKS && expired(l, now) && (r != null || l.holds())) {
                 rest(server, l, r);
+            } else if (l.resting && r != null) {
+                hold(server, l, r); // asked for before we knew whose they are
             }
             if (l.key.source() instanceof UUID id && l.resting && l.wasEntity) {
                 ServerLevel level = server.getLevel(l.key.dimension());
@@ -191,20 +196,22 @@ public final class Rest {
     private static boolean expired(Loader l, long now) { return now - l.lastSeen > Config.limitMillis(); }
 
     private static void rest(MinecraftServer server, Loader l, @Nullable Real r) {
-        if (r != null) {
-            release(server, l, r);
-            l.held.addAll(r.plain);
-            l.heldTicking.addAll(r.ticking);
-        }
+        if (r != null) hold(server, l, r);
         l.resting = true;
         l.silent = false;
         l.proofBy = 0;
         ServerLevel level = server.getLevel(l.key.dimension());
         if (level != null) {
-            if (l.key.source() instanceof UUID id) l.wasEntity = level.getEntity(id) != null;
+            if (l.key.source() instanceof UUID id) l.wasEntity = level.getEntity(id) != null && level.getPlayerByUUID(id) == null; // the id may be the one of a player
             else if (l.key.source() instanceof BlockPos pos && !level.hasChunkAt(pos)) l.silent = true;
         }
         Mod.LOG.info("{} rests: nobody came for {} h, {} chunks", name(l), Config.HOURS.get(), l.heldCount());
+    }
+
+    private static void hold(MinecraftServer server, Loader l, Real r) {
+        release(server, l, r);
+        l.held.addAll(r.plain);
+        l.heldTicking.addAll(r.ticking);
     }
 
     /** Asks the mod of a silent loader what NeoForge asks it when a world starts: which of these chunks does it still want? */
@@ -264,6 +271,7 @@ public final class Rest {
     private static void force(MinecraftServer server, Loader l, long chunk, boolean add, boolean ticking) {
         ServerLevel level = server.getLevel(l.key.dimension());
         if (level == null) return;
+        if (Doors.handles(l.key.mod())) { Doors.force(level, l, chunk, add); return; }
         TicketController controller = new TicketController(l.key.mod());
         own = true;
         try {
@@ -282,7 +290,7 @@ public final class Rest {
         long now = System.currentTimeMillis();
         Loader l = new Loader(key);
         l.lastChunk = ChunkPos.asLong(x, z);
-        l.player = Owners.of(level, key.source());
+        l.player = Doors.ofPlayer(key.mod()) ? (UUID) key.source() : Owners.of(level, key.source());
         if (l.player == null && key.source() instanceof BlockPos pos) l.player = PLACED.get(new Spot(level.dimension(), pos));
         ServerPlayer nearest = null;
         double best = NEAREST;
@@ -296,7 +304,7 @@ public final class Rest {
         // Nobody is there: a train that turns a loader on far away does not win new hours.
         if (nearest != null) l.lastSeen = now;
         else {
-            Long owners = owners(l).stream().map(data.players::get).filter(java.util.Objects::nonNull).max(Long::compare).orElse(null);
+            Long owners = owners(level.getServer(), l).stream().map(data.players::get).filter(java.util.Objects::nonNull).max(Long::compare).orElse(null);
             if (owners != null) l.lastSeen = owners;
             else if (sibling != null) l.lastSeen = sibling.lastSeen;
             else l.lastSeen = data.players.values().stream().max(Long::compare).orElse(now);
@@ -318,8 +326,12 @@ public final class Rest {
     }
 
     /** Everybody who counts as the owner. The chunks of the map of FTB Chunks are asked under the id of the team. */
-    static Set<UUID> owners(Loader l) {
-        if (l.key.source() instanceof UUID id) {
+    static Set<UUID> owners(MinecraftServer server, Loader l) {
+        if (l.key.mod().equals(Doors.CLAIMS)) {
+            Set<UUID> party = Claims.party(server, (UUID) l.key.source());
+            return party.isEmpty() ? Set.of((UUID) l.key.source()) : party;
+        }
+        if (l.key.source() instanceof UUID id && !Doors.ofPlayer(l.key.mod())) {
             Set<UUID> team = Teams.byId(id);
             if (!team.isEmpty()) return team;
         }
@@ -330,10 +342,10 @@ public final class Rest {
 
     /** One of the owners who plays now. */
     @Nullable
-    private static ServerPlayer owner(Loader l, Map<UUID, ServerPlayer> active) {
+    private static ServerPlayer owner(MinecraftServer server, Loader l, Map<UUID, ServerPlayer> active) {
         if (active.isEmpty()) return null;
         if (Config.shared(l.key)) return active.values().iterator().next();
-        for (UUID id : owners(l)) if (active.containsKey(id)) return active.get(id);
+        for (UUID id : owners(server, l)) if (active.containsKey(id)) return active.get(id);
         return null;
     }
 
@@ -341,18 +353,18 @@ public final class Rest {
         for (ServerPlayer p : active.values()) {
             if (p.level().dimension() != l.key.dimension()) continue;
             ChunkPos at = p.chunkPosition();
-            if (near(at, l.lastChunk) || near(at, l.held) || near(at, l.heldTicking) || r != null && (near(at, r.plain) || near(at, r.ticking))) return true;
+            int d = Config.DISTANCE.get() + l.radius;
+            if (near(at, l.lastChunk, d) || near(at, l.held, d) || near(at, l.heldTicking, d) || r != null && (near(at, r.plain, d) || near(at, r.ticking, d))) return true;
         }
         return false;
     }
 
-    private static boolean near(ChunkPos at, long chunk) {
-        int d = Config.DISTANCE.get();
+    private static boolean near(ChunkPos at, long chunk, int d) {
         return Math.abs(at.x - ChunkPos.getX(chunk)) <= d && Math.abs(at.z - ChunkPos.getZ(chunk)) <= d;
     }
 
-    private static boolean near(ChunkPos at, LongSet chunks) {
-        for (LongIterator i = chunks.iterator(); i.hasNext();) if (near(at, i.nextLong())) return true;
+    private static boolean near(ChunkPos at, LongSet chunks, int d) {
+        for (LongIterator i = chunks.iterator(); i.hasNext();) if (near(at, i.nextLong(), d)) return true;
         return false;
     }
 
@@ -373,6 +385,7 @@ public final class Rest {
         for (ServerLevel level : server.getAllLevels()) {
             ForcedChunksSavedData saved = level.getDataStorage().get(ForcedChunksSavedData.factory(), "chunks");
             if (saved != null) read(all, level, saved);
+            Doors.read(all, level, RestData.get(server));
         }
         all.keySet().removeIf(Config::ignored);
         return all;
@@ -396,8 +409,8 @@ public final class Rest {
 
     static String name(Loader l) {
         String where = l.key.source() instanceof BlockPos pos ? pos.toShortString()
-                : "moving, near " + new ChunkPos(l.lastChunk).getMiddleBlockPosition(0).toShortString();
-        return l.key.mod().getNamespace() + " loader (" + l.key.dimension().location() + " " + where + ")";
+                : "near " + new ChunkPos(l.lastChunk).getMiddleBlockPosition(0).toShortString();
+        return (l.key.mod().equals(Doors.COMMAND) ? "/forceload" : l.key.mod().getNamespace()) + " loader (" + l.key.dimension().location() + " " + where + ")";
     }
 
     private Rest() {}

@@ -3,6 +3,6 @@
   "minVersion": "0.8",
   "package": "com.gabinx.chunkrest.mixin",
   "compatibilityLevel": "JAVA_21",
-  "mixins": ["ControllersAccessor", "ForcedChunkManagerMixin", "LevelChunkMixin", "TicketHelperInvoker", "TicketOwnerAccessor"],
+  "mixins": ["ControllersAccessor", "ForceLoadCommandMixin", "ForcedChunkManagerMixin", "LevelChunkMixin", "ServerChunkCacheMixin", "ServerLevelMixin", "TicketHelperInvoker", "TicketOwnerAccessor"],
   "injectors": { "defaultRequire": 1 }
 }

@@ -22,6 +22,8 @@ final class Loader {
     long lastChunk;
     /** An operator said that it never rests. */
     boolean kept;
+    /** Chunks around the one it asks for, when one ticket covers them all. */
+    int radius;
     /** Chunks it should have and that we keep back: all of them while it rests, the ones still to load just after. */
     final LongOpenHashSet held = new LongOpenHashSet();
     final LongOpenHashSet heldTicking = new LongOpenHashSet();
@@ -38,7 +40,9 @@ final class Loader {
 
     boolean holds() { return !held.isEmpty() || !heldTicking.isEmpty(); }
 
-    int heldCount() { return held.size() + heldTicking.size(); }
+    int heldCount() { return area(held.size() + heldTicking.size()); }
+
+    int area(int tickets) { return tickets * (2 * radius + 1) * (2 * radius + 1); }
 
     CompoundTag save() {
         CompoundTag t = new CompoundTag();
@@ -52,6 +56,7 @@ final class Loader {
         t.putLong("chunk", lastChunk);
         t.putBoolean("resting", resting);
         t.putBoolean("kept", kept);
+        t.putInt("radius", radius);
         t.putBoolean("silent", silent);
         t.putBoolean("entity", wasEntity);
         t.putLongArray("held", held.toLongArray());
@@ -69,8 +74,10 @@ final class Loader {
         l.lastChunk = t.getLong("chunk");
         l.resting = t.getBoolean("resting");
         l.kept = t.getBoolean("kept");
+        l.radius = t.getInt("radius");
         l.silent = t.getBoolean("silent");
         l.wasEntity = t.getBoolean("entity");
+        if (l.key.mod.equals(Doors.CLAIMS)) return l; // Open Parties and Claims asks for all its chunks when the world starts
         for (long c : t.getLongArray("held")) l.held.add(c);
         for (long c : t.getLongArray("heldTicking")) l.heldTicking.add(c);
         return l;

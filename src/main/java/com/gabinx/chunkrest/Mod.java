@@ -97,8 +97,8 @@ public final class Mod {
         int n = 0;
         for (Loader l : RestData.get(server).loaders.values()) {
             Rest.Real r = real.get(l.key);
-            int chunks = l.heldCount() + (r == null ? 0 : r.count());
-            if (chunks == 0 || player != null && !Rest.owners(l).contains(player)) continue;
+            int chunks = l.heldCount() + (r == null ? 0 : l.area(r.count()));
+            if (chunks == 0 || player != null && !Rest.owners(server, l).contains(player)) continue;
             n++;
             long minutes = Math.max(0, (Config.limitMillis() - (now - l.lastSeen)) / 60_000);
             String state = l.kept ? "never rests" : l.resting ? "resting" : "working, " + minutes / 60 + " h " + minutes % 60 + " min left";

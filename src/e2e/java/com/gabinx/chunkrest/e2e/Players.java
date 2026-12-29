@@ -76,6 +76,7 @@ public final class Players {
                     String name = StringArgumentType.getString(c, "name");
                     var cookie = CommonListenerCookie.createInitial(new GameProfile(UUIDUtil.createOfflinePlayerUUID(name), name), false);
                     ServerPlayer p = new ServerPlayer(server, server.overworld(), cookie.gameProfile(), cookie.clientInformation());
+                    server.getPlayerList().op(cookie.gameProfile());
                     Connection connection = new Connection(PacketFlow.SERVERBOUND);
                     new EmbeddedChannel(connection);
                     NetworkRegistry.configureMockConnection(connection);
@@ -126,7 +127,7 @@ public final class Players {
                 .then(Commands.literal("type").then(Commands.argument("name", StringArgumentType.word()).then(Commands.argument("command", StringArgumentType.greedyString()).executes(c -> {
                     var server = c.getSource().getServer();
                     ServerPlayer p = server.getPlayerList().getPlayerByName(StringArgumentType.getString(c, "name"));
-                    server.getCommands().performPrefixedCommand(p.createCommandSourceStack().withSource(server), StringArgumentType.getString(c, "command"));
+                    server.getCommands().performPrefixedCommand(p.createCommandSourceStack(), StringArgumentType.getString(c, "command"));
                     return 1;
                 }))))
                 .then(Commands.literal("uncharge").executes(c -> { CHARGED.clear(); return 1; }))

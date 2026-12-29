@@ -6,7 +6,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import org.jetbrains.annotations.Nullable;
 
-/** The owner that a mod already knows: machines of Mekanism, drones of PneumaticCraft, trains and stations of Create. By name, so no mod is required. */
+/** The owner that a mod already knows: machines of Mekanism and of Custom Machinery, drones of PneumaticCraft, trains and stations of Create. By name, so no mod is required. */
 final class Owners {
     @Nullable
     static UUID of(ServerLevel level, Comparable<?> source) {
@@ -21,11 +21,14 @@ final class Owners {
     @Nullable
     private static UUID ask(@Nullable Object thing) {
         if (thing == null) return null;
-        try {
-            return thing.getClass().getMethod("getOwnerUUID").invoke(thing) instanceof UUID id ? id : null;
-        } catch (ReflectiveOperationException | RuntimeException e) {
-            return null;
+        for (String name : new String[] {"getOwnerUUID", "getOwnerId"}) {
+            try {
+                if (thing.getClass().getMethod(name).invoke(thing) instanceof UUID id) return id;
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                // the next name
+            }
         }
+        return null;
     }
 
     @Nullable
