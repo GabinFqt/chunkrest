@@ -42,3 +42,9 @@ Mixins on the three ways to keep a chunk loaded: `ForcedChunkManager.forceChunk`
 ## Build
 
 `./gradlew assemble`. The `-e2e` jar adds simulated players and a test loader (`/bot`) for tests. It must never go in a pack.
+
+The logo comes from `art/logo.py`. The texts of the store pages are in `DESCRIPTION.md`.
+
+## License
+
+MIT.
